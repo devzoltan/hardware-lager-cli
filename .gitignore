@@ -1,0 +1,22 @@
+/target/
+*.class
+*.log
+
+# Maven Wrapper (runtime download)
+.mvn/wrapper/maven-wrapper.jar
+
+# SQLite DB files (must not be committed)
+lager.db
+*.db
+*.db-journal
+*.sqlite
+*.sqlite3
+
+# IDE
+.idea/
+.vscode/
+*.iml
+
+# OS
+.DS_Store
+Thumbs.db
