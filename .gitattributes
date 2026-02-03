@@ -1,9 +1,18 @@
 * text=auto
 
-# Linux/CI kompatibilitás
+# Always LF for sources/config (CI + cross-platform)
+.gitattributes text eol=lf
+*.java text eol=lf
+*.xml text eol=lf
+*.properties text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md text eol=lf
+
+# Linux/CI scripts
 mvnw text eol=lf
 *.sh text eol=lf
 
-# Windows script maradjon CRLF
+# Windows scripts
 *.cmd text eol=crlf
 *.bat text eol=crlf
