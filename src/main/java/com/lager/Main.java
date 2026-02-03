@@ -14,7 +14,7 @@ import java.util.Scanner;
 
 public class Main {
 
-    private static final String APP_TITLE = "=== Hardware-Lager v1.0 (SQL Edition) ===";
+    private static final String APP_TITLE = "=== Hardware-Lager v1.0.0 (SQL Edition) ===";
 
     public static void main(String[] args) {
         if (!initializeDatabaseOrExit()) {

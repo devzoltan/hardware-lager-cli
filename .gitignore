@@ -2,8 +2,7 @@
 *.class
 *.log
 
-# Maven Wrapper (runtime download)
-.mvn/wrapper/maven-wrapper.jar
+# Maven Wrapper
 
 # SQLite DB files (must not be committed)
 lager.db
