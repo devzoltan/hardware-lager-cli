@@ -17,14 +17,15 @@ public class DatabaseManager {
     private static final String TABLE_NAME = "hardware";
     private static final String TABLE_NEW_NAME = "hardware_new";
 
-    // Schema-Versionierung via PRAGMA user_version (einfach, deterministisch)
-    private static final int SCHEMA_VERSION = 1;
+    // Schema-Versionierung via PRAGMA user_version
+    private static final int SCHEMA_VERSION = 2;
 
-    // Ziel-Schema mit Constraints (IHK-tauglich: Datenintegrität)
+    // Ziel-Schema v2: + location
     private static final String CREATE_TABLE_SQL = "CREATE TABLE IF NOT EXISTS " + TABLE_NAME + " (" +
             " id INTEGER PRIMARY KEY AUTOINCREMENT," +
             " name TEXT NOT NULL CHECK (length(trim(name)) > 0)," +
             " category TEXT NOT NULL CHECK (length(trim(category)) > 0)," +
+            " location TEXT NOT NULL CHECK (length(trim(location)) > 0)," +
             " quantity INTEGER NOT NULL CHECK (quantity >= 0)" +
             ");";
 
@@ -33,8 +34,7 @@ public class DatabaseManager {
     }
 
     /**
-     * Liefert den stabilen Pfad zur DB-Datei (unabhängig vom aktuellen Working
-     * Directory).
+     * Liefert den stabilen Pfad zur DB-Datei.
      *
      * Override möglich via:
      * - JVM Property: -Dlager.db.path=...
@@ -66,7 +66,6 @@ public class DatabaseManager {
     }
 
     private static String buildJdbcUrl(Path dbPath) {
-        // SQLite JDBC akzeptiert unter Windows zuverlässiger "C:/..." als "C:\\...".
         String normalized = dbPath.toAbsolutePath().toString().replace('\\', '/');
         return "jdbc:sqlite:" + normalized;
     }
@@ -85,8 +84,7 @@ public class DatabaseManager {
     }
 
     /**
-     * Erstellt die Tabelle, falls sie noch nicht existiert.
-     * Migration wird nur durchgeführt, wenn sie tatsächlich nötig ist (idempotent).
+     * Init + Migration (idempotent).
      */
     public static void initializeDatabase() throws SQLException {
         try (Connection conn = connect();
@@ -97,39 +95,26 @@ public class DatabaseManager {
             int userVersion = getUserVersion(conn);
             debug("user_version=" + userVersion);
 
-            boolean tableExists = tableExists(conn, TABLE_NAME);
-
-            if (!tableExists) {
-                debug("table not found -> creating with constraints");
+            if (!tableExists(conn, TABLE_NAME)) {
+                debug("table not found -> creating schema v2");
                 stmt.execute(CREATE_TABLE_SQL);
                 setUserVersion(conn, SCHEMA_VERSION);
                 return;
             }
-
-            boolean constrained = isConstrainedSchema(conn);
-            debug("schema constrained=" + constrained);
 
             if (userVersion >= SCHEMA_VERSION) {
                 debug("schema version ok -> no migration");
                 return;
             }
 
-            // user_version < SCHEMA_VERSION: nur dann anfassen
-            if (!constrained) {
-                debug("migration required -> running migration");
-                migrateToConstrainedSchema(conn);
-            } else {
-                debug("constraints already present -> skip migration, set version only");
-            }
-
+            debug("migration required -> migrating to schema v2");
+            migrateToSchemaV2(conn);
             setUserVersion(conn, SCHEMA_VERSION);
         }
     }
 
     /**
-     * Optionaler DB-Selftest: aktivierbar via -Dlager.selftest=true
-     * Prüft, ob Constraints wirklich greifen (Blank/Negativ muss scheitern) UND ob
-     * user_version gesetzt ist.
+     * Optionaler DB-Selftest: -Dlager.selftest=true
      */
     public static void runSelfTestIfEnabled() throws SQLException {
         if (!Boolean.getBoolean("lager.selftest")) {
@@ -144,11 +129,18 @@ public class DatabaseManager {
 
             conn.setAutoCommit(false);
             try {
-                assertFails(conn, "INSERT INTO " + TABLE_NAME + "(name, category, quantity) VALUES('', 'X', 1)");
-                assertFails(conn, "INSERT INTO " + TABLE_NAME + "(name, category, quantity) VALUES('X', '', 1)");
-                assertFails(conn, "INSERT INTO " + TABLE_NAME + "(name, category, quantity) VALUES('X', 'Y', -1)");
+                assertFails(conn,
+                        "INSERT INTO " + TABLE_NAME + "(name, category, location, quantity) VALUES('', 'X', 'Y', 1)");
+                assertFails(conn,
+                        "INSERT INTO " + TABLE_NAME + "(name, category, location, quantity) VALUES('X', '', 'Y', 1)");
+                assertFails(conn,
+                        "INSERT INTO " + TABLE_NAME + "(name, category, location, quantity) VALUES('X', 'Y', '', 1)");
+                assertFails(conn,
+                        "INSERT INTO " + TABLE_NAME + "(name, category, location, quantity) VALUES('X', 'Y', ' ', 1)");
+                assertFails(conn,
+                        "INSERT INTO " + TABLE_NAME + "(name, category, location, quantity) VALUES('X', 'Y', 'Z', -1)");
             } finally {
-                conn.rollback(); // garantiert keine Testdaten
+                conn.rollback();
                 conn.setAutoCommit(true);
             }
         }
@@ -158,7 +150,7 @@ public class DatabaseManager {
         try (Statement stmt = conn.createStatement()) {
             stmt.executeUpdate(sql);
         } catch (SQLException expected) {
-            return; // ok: sollte fehlschlagen
+            return;
         }
         throw new SQLException("DB Selftest fehlgeschlagen: Statement hätte scheitern müssen, lief aber durch: " + sql);
     }
@@ -173,30 +165,18 @@ public class DatabaseManager {
         }
     }
 
-    private static boolean isConstrainedSchema(Connection conn) throws SQLException {
-        String sql = "SELECT sql FROM sqlite_master WHERE type='table' AND name=?";
-        try (PreparedStatement ps = conn.prepareStatement(sql)) {
-            ps.setString(1, TABLE_NAME);
-            try (ResultSet rs = ps.executeQuery()) {
-                if (!rs.next()) {
-                    return false;
+    private static boolean columnExists(Connection conn, String tableName, String columnName) throws SQLException {
+        String sql = "PRAGMA table_info(" + tableName + ")";
+        try (Statement stmt = conn.createStatement();
+                ResultSet rs = stmt.executeQuery(sql)) {
+            while (rs.next()) {
+                String name = rs.getString("name");
+                if (columnName.equalsIgnoreCase(name)) {
+                    return true;
                 }
-                String ddl = rs.getString(1);
-                if (ddl == null) {
-                    return false;
-                }
-                String d = ddl.toLowerCase().replaceAll("\\s+", " ").trim();
-
-                // sehr bewusst "contains"-Checks: deterministisch, robust genug für dieses
-                // Projekt
-                return d.contains("name text not null")
-                        && d.contains("category text not null")
-                        && d.contains("quantity integer not null")
-                        && d.contains("check (length(trim(name)) > 0)")
-                        && d.contains("check (length(trim(category)) > 0)")
-                        && d.contains("check (quantity >= 0)");
             }
         }
+        return false;
     }
 
     private static int getUserVersion(Connection conn) throws SQLException {
@@ -216,10 +196,11 @@ public class DatabaseManager {
         debug("user_version set to " + version);
     }
 
-    private static void migrateToConstrainedSchema(Connection conn) throws SQLException {
-        // Simpel, deterministisch, ohne Magie: recreate + copy + drop + rename.
-        // Für dieses Projekt gibt's keine Indizes/Trigger, daher safe.
+    private static void migrateToSchemaV2(Connection conn) throws SQLException {
         conn.setAutoCommit(false);
+
+        boolean hasLocation = columnExists(conn, TABLE_NAME, "location");
+        debug("old schema has location column=" + hasLocation);
 
         try (Statement stmt = conn.createStatement()) {
             stmt.execute("DROP TABLE IF EXISTS " + TABLE_NEW_NAME);
@@ -228,22 +209,40 @@ public class DatabaseManager {
                     " id INTEGER PRIMARY KEY AUTOINCREMENT," +
                     " name TEXT NOT NULL CHECK (length(trim(name)) > 0)," +
                     " category TEXT NOT NULL CHECK (length(trim(category)) > 0)," +
+                    " location TEXT NOT NULL CHECK (length(trim(location)) > 0)," +
                     " quantity INTEGER NOT NULL CHECK (quantity >= 0)" +
                     ");";
             stmt.execute(createNew);
 
-            // Copy + Normalisierung: NULL/blank abfangen, negative/NULL Menge -> 0
-            String copy = "INSERT INTO " + TABLE_NEW_NAME + "(id, name, category, quantity) " +
-                    "SELECT " +
-                    " id, " +
-                    " COALESCE(NULLIF(TRIM(name), ''), 'Unbenannt') AS name, " +
-                    " COALESCE(NULLIF(TRIM(category), ''), 'Unbekannt') AS category, " +
-                    " CASE " +
-                    "   WHEN quantity IS NULL THEN 0 " +
-                    "   WHEN quantity < 0 THEN 0 " +
-                    "   ELSE quantity " +
-                    " END AS quantity " +
-                    "FROM " + TABLE_NAME + ";";
+            String copy;
+            if (hasLocation) {
+                copy = "INSERT INTO " + TABLE_NEW_NAME + "(id, name, category, location, quantity) " +
+                        "SELECT " +
+                        " id, " +
+                        " COALESCE(NULLIF(TRIM(name), ''), 'Unbenannt') AS name, " +
+                        " COALESCE(NULLIF(TRIM(category), ''), 'Unbekannt') AS category, " +
+                        " COALESCE(NULLIF(TRIM(location), ''), 'Unbekannt') AS location, " +
+                        " CASE " +
+                        "   WHEN quantity IS NULL THEN 0 " +
+                        "   WHEN quantity < 0 THEN 0 " +
+                        "   ELSE quantity " +
+                        " END AS quantity " +
+                        "FROM " + TABLE_NAME + ";";
+            } else {
+                copy = "INSERT INTO " + TABLE_NEW_NAME + "(id, name, category, location, quantity) " +
+                        "SELECT " +
+                        " id, " +
+                        " COALESCE(NULLIF(TRIM(name), ''), 'Unbenannt') AS name, " +
+                        " COALESCE(NULLIF(TRIM(category), ''), 'Unbekannt') AS category, " +
+                        " 'Unbekannt' AS location, " +
+                        " CASE " +
+                        "   WHEN quantity IS NULL THEN 0 " +
+                        "   WHEN quantity < 0 THEN 0 " +
+                        "   ELSE quantity " +
+                        " END AS quantity " +
+                        "FROM " + TABLE_NAME + ";";
+            }
+
             stmt.executeUpdate(copy);
 
             stmt.execute("DROP TABLE " + TABLE_NAME);
@@ -254,14 +253,12 @@ public class DatabaseManager {
             try {
                 conn.rollback();
             } catch (SQLException ignored) {
-                // egal
             }
             throw e;
         } finally {
             try {
                 conn.setAutoCommit(true);
             } catch (SQLException ignored) {
-                // egal
             }
         }
     }
