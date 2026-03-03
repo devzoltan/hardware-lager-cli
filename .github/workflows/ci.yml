@@ -51,7 +51,7 @@ jobs:
         run: .\\mvnw.cmd -B -q package
 
       - name: Upload fat JAR
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: hardware-lager-${{ matrix.os }}
           path: target/hardware-lager.jar
@@ -59,7 +59,7 @@ jobs:
 
       - name: Upload surefire reports (only on failure)
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: surefire-reports-${{ matrix.os }}
           path: target/surefire-reports/
